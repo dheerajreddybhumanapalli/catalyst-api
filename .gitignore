@@ -1,0 +1,50 @@
+# Gitignore for Catalyst-API repo (sections in this order):
+
+# Secrets
+.env
+.env.*
+
+# Virtual environments
+.venv
+venv/
+env/
+
+# Byte-compiled
+__pycache__/
+*.py[cod]
+*.pyc
+*$py.class
+
+# Packaging
+build/
+dist/
+*.egg-info/
+*.egg
+
+# Posit Connect deploy artefacts
+wheels/
+requirements_deploy.txt
+rsconnect-python/
+
+# Caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# IDE/OS
+.idea/
+.vscode/
+Thumbs.db
+
+# Local-only working docs
+docs/plans/
+docs/superpowers/
+docs/feedbacks/
+
+# Scratch files
+commands.txt
+.playwright-mcp
+doc/handoffs
+/handoffs

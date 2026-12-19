@@ -1,0 +1,16 @@
+# .containerignore for Podman equivalent:
+.venv/
+.git/
+.env
+.env.*
+!.env.example
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.htmlcov/
+docs/
+tests/
+postman/
+wheels/*.txt
+requirements_deploy.txt
