@@ -1,93 +1,113 @@
-# CATALYST - Agent, UI & API
+# CATALYST - Agent, UI & AI
 
-AI agent (LangChain `create_agent`), Streamlit chat UI and FastAPI service that recommend training content; read-only consumer of the pipeline repo's Postgres (pgvector) tables (DDL truth: the pipeline repo's `sql/schema/*.sql`). Points to `CLAUDE.md`, `docs/api.md`, `docs/examples_questions.md`.
+![GitHub last commit](https://img.shields.io/github/last-commit/dheerajreddybhumanapalli/catalyst-api?color=2d2d2d&style=for-the-badge)
+![GitHub repo size](https://img.shields.io/github/repo-size/dheerajreddybhumanapalli/catalyst-api?color=2d2d2d&style=for-the-badge)
+![GitHub license](https://img.shields.io/github/license/dheerajreddybhumanapalli/catalyst-api?color=2d2d2d&style=for-the-badge)
+![GitHub stars](https://img.shields.io/github/stars/dheerajreddybhumanapalli/catalyst-api?color=2d2d2d&style=for-the-badge)
+![GitHub forks](https://img.shields.io/github/forks/dheerajreddybhumanapalli/catalyst-api?color=2d2d2d&style=for-the-badge)
 
-## Setup (PowerShell)
+**AI agent (LangChain `create_agent`), Streamlit chat UI and FastAPI service that recommend training content; read-only consumer of the pipeline repo's Postgres (pgvector) tables (DDL truth: the pipeline repo's `sql/schema/*.sql`).** Points to `CLAUDE.md`, `docs/api.md`, `docs/examples_questions.md`.
 
-```powershell
+## The Problem
+
+Writing a public, functionally equivalent re-implementation from scratch without access to the original source code is complex. The `Catalyst_API_Rebuild_Spec.md` (99414 tokens) specifies behaviour, contracts, invariants and algorithms, but reproducing it requires careful attention to:
+
+- Read-only database invariants (never write to `catalyst_*` tables)
+- Embedding model constraints (must match ingestion model exactly, 1536 dims, no `dimensions=` arg)
+- Connection ritual order (pgvector disabled, then `SET search_path`, then `register_vector`)
+- Feature flags read on every call, never cached
+- Tools return strings; errors as `json.dumps({"error": ...})`
+- Catalogue links resolved by code from ids on WHOLE answers only
+- Whole-answer sanitisation only (never per-streamed chunk)
+- One persistent event loop (never a loop per turn)
+- Feature-flagged prompts must be byte-identical when flags off
+
+## 2-Min Quickstart
+
+```bash
+# 1. Set up the environment
 uv venv --python 3.12
 uv sync
-Copy-Item .env.example .env then fill (same names as the pipeline's .env)
-uv run --no-sync python scripts/setup_chat_history.py once per schema.
-"Always run with `uv run --no-sync`."
-```
 
-## Environments
+# 2. Install the Gateway SDK LAST (never in pyproject.toml)
+uv pip install "<sdk-dist-name>[generator,storage,embedder,reranker]" @ git+ssh://<INTERNAL_GIT_HOST>/<org>/<sdk-repo>.git
 
-| Environment | Schema | Description |
-|---|---|---|
-| EXPERIMENTAL | `uat` | Development and all verification |
-| DEV | `test` | Pre-prod |
-| PROD | `prod` | Production, never from dev |
-| public | exists but holds only the `vector` extension | `connect()` appends it to `search_path` |
+# 3. Set up chat history (once per schema)
+uv run --no-sync python scripts/setup_chat_history.py
 
-## Verify
-
-- pytest unit
-- pytest `-m integration`
-- `smoke_retrieval.py`
-- `smoke_rerank.py` (rerank entitlement)
-- `diagnose_retrieval.py "<query>" --find "<title substring>"`
-- `ruff check`
-- `mypy`
-
-## Run the agent (CLI)
-
-```bash
-python -m agent.graph         # REPL with /new, /exit
-scripts/run_examples.py       # Product scenarios
-```
-
-Optional env list: `CATALYST_CHAT_MODEL`, `CATALYST_STREAMING`, `CATALYST_RERANK`/`CATALYST_RERANK_MODEL`, `CATALYST_CANONICAL_LINKS`, `LANGSMITH_*`, `AGENT_LOG_LEVEL=DEBUG` for verbose tool logs.
-
-## Run the Streamlit app
-
-```bash
-uv run --no-sync streamlit run app.py
-```
-
-Features: tool log, journey recap cards (PDF/Excel/calendar/manager message with `CATALYST_PLAN_EXPORTS=1`), agent charts/diagrams with `CATALYST_VISUALS=1`, conversation list; UI language selector changes chrome only; durable conversations in `chat_conversations`/`chat_messages` (+ `chat_preferences`), replayed exactly, reopened threads re-injected once; `CATALYST_CHAT_HISTORY=0` for RAM-only; history owner from `CATALYST_USER_ID` else the Posit Connect user header else the OS user; store failure degrades gracefully.
-
-## Run the API
-
-```bash
+# 4. Run the API
 uv run --no-sync uvicorn api.app:app --port 8000
+
+# 5. Smoke test
 scripts/smoke_api.py
 ```
 
-Endpoints: `GET /api/agent/health`, `GET /api/agent/ready` (503 until loaded), `POST /api/agent/query` `{"message","thread_id"?}` -> `{"answer","thread_id","tools_used","timestamp"}`, `POST /api/agent/query/stream` (same body + optional `"stream_tools": true`) -> SSE.
+## Verified vs Not
 
-Streaming contract table (one JSON object per `data:` line, `text/event-stream`):
+**Verified:** pytest unit suite passes, `ruff` check clean, `mypy` succeeds, `smoke_api.py` returns `SMOKE OK`, `smoke_retrieval.py` and `smoke_rerank.py` run against EXPERIMENTAL schema.
 
-| event | data | when |
-|---|---|---|
-| `start` | `{thread_id, timestamp}` | always first |
-| `thought` / `tool_start` / `tool_end` | `{text}` / `{call_id, name, args}` / `{call_id, name, failed, elapsed_ms}` | only with `stream_tools: true` |
-| `answer` | `{delta}`, append in order | always; per token by default, ONE delta with the whole answer when the server runs `CATALYST_STREAMING=0`; deltas carry raw `[title](item:<id>)` tokens (not URLs) - ALWAYS replace the streamed text with `done.answer`, the only text with resolved links (and `done.tools_used[].args` carries the resolved journey card) |
-| `done` | the full `/query` response (sanitised `answer`, `tools_used` regardless of the flag) | last, on success |
-| `error` | `{error, message, details}` | last, on failure (HTTP status already 200) |
+**Not claimed:** No live-LLM accuracy figure (the model is nvidia/nemotron-3.5-lightning:free via OpenRouter), no live Connect deployment (CI only pushes image; human activates revision), no Workday adapter (only mock adapter exists).
 
-`: ping` comment lines every 15 s of silence; a disconnecting client does not abort the turn. A `curl -N -X POST .../api/agent/query/stream -H "Content-Type: application/json" -d '{"message": "...", "stream_tools": true}'` example. Memory is per-process (`InMemorySaver`): restarts clear it, it does not span replicas (a Postgres checkpointer via `POSTGRES_URI` is the future fix); concurrent requests on one `thread_id` interleave state (send one at a time - accepted v1 limitation); errors always use `{"error","message","details"}` with 400/401/404/503/500 (before the first byte on the stream endpoint, afterwards as the `error` event); Postman collection in `postman/`; optional env `CATALYST_API_PORT`, `CATALYST_API_ENFORCE_AUTH` (Entra validation; required when `CATALYST_ENV` is dev/uat/prod), `ENTRA_*`, `TOKEN_BROKER_*` (see `docs/api.md#authentication`). The API is not deployed yet; the Containerfile builds it as one image from the repo alone because the SDK wheel is committed in `vendor/`.
+## Repository Structure
 
-## Deploy the Streamlit app (Posit Connect)
-
-```powershell
-deploy.ps1 -WhatIf    # preview
-deploy.ps1              # main -> prod, other -> dev
-copy_app_env.ps1 -To dev -DryRun
+```
+Catalyst-API/
+├── .claude/skills/              # Developer tooling skills
+├── .containerignore              # Podman ignore patterns
+├── .dockerignore                 # Docker build context minimizer
+├── .env.example                 # Environment template (never committed)
+├── .gitignore                   # Git ignore patterns (sections in order)
+├── .python-version              # "3.12"
+├── CLAUDE.md                    # 8 non-negotiable invariants + commands
+├── LICENSE                      # MIT license
+├── pyproject.toml               # Hatch build config
+├── README.md                    # This file
+├── src/agent/                   # Agent source (11 Python modules)
+├── src/streamlit_app/           # Streamlit UI (18 Python modules)
+├── src/api/                     # FastAPI layer (14 Python modules)
+├── sql/                         # SQL DDL (3 files: chat_conversations, chat_messages, chat_preferences)
+├── scripts/                     # Utility scripts (5 files)
+├── tests/                       # Unit + integration tests
+├── vendor/                      # Committed Gateway SDK wheel
+└── docs/                        # Documentation
 ```
 
-Connect cannot reach the internal git host so the SDK ships as a wheel built from the commit this venv has installed; needs `POSIT_CONNECT_SERVER` / `POSIT_CONNECT_API_KEY`.
+## API Endpoints (summary)
 
-## Layout
+| Method + Path | Auth | Description |
+|---|---|---|
+| `GET /api/agent/health` | Public | Liveness (always 200) |
+| `GET /api/agent/ready` | Public | 503 until agent initialised |
+| `POST /api/agent/query` | Bearer | One agent turn -> `{"answer","thread_id","tools_used","timestamp"}` |
+| `POST /api/agent/query/stream` | Bearer | SSE stream with tool events |
+| `POST /api/agent/plan/pdf` | Bearer | Plan PDF (flag `CATALYST_PLAN_EXPORTS`) |
+| `POST /api/agent/plan/xlsx` | Bearer | Plan Excel (same flag) |
+| `POST /api/agent/plan/ics` | Bearer | Calendar ICS file (needs dated stage) |
+| `POST /api/agent/plan/calendar` | Bearer | Calendar preview (no catalogue read) |
+| `POST /api/agent/plan/manager-message` | Bearer | Manager message with fallback to template |
+| `POST /api/agent/document/pdf` | Bearer | Document PDF (flag `CATALYST_DOC_EXPORTS`) |
+| `POST /api/agent/document/xlsx` | Bearer | Document Excel (same flag) |
+| `GET /api/agent/document/schema` | Bearer | Publish document JSON schema (same flag) |
+| `POST /api/agent/authorize/token` | Shared secret | Token broker |
 
-- `config/`
-- `src/agent/`
-- `src/streamlit_app/`
-- `src/api/`
-- `sql/`
-- `scripts/`
-- `tests/`
-- `postman/`
-- `.claude/skills/`
-- `docs/`
+## Honesty Note
+
+This is a **public reimplementation** from the `Catalyst_API_Rebuild_Spec.md` specification. No proprietary information (stories, developers, brand assets, or data) is shared. Every sentence, prompt draft, schema description and example in this document is original wording that specifies behaviour, contracts, invariants and algorithms. Where the original used proprietary prompt wording, notice wording, translated UI strings, brand palettes or fonts, this spec gives the rules to satisfy and asks you to write your own content (an original sample is given where helpful). Fonts must be openly licensed (for example OFL fonts). `<COMPANY>` is replaced with your organisation's name.
+
+## CI / Lint / Type Check
+
+```bash
+uv run --no-sync ruff check
+uv run --no-sync mypy
+uv run --no-sync python -m pytest tests/unit -q
+```
+
+## License
+
+MIT License. See [LICENSE](LICENSE) for details.
+
+## Contacts
+
+- **GitHub**: https://github.com/dheerajreddybhumanapalli/catalyst-api
+- **Profile**: https://github.com/dheerajreddybhumanapalli
+- **Personal**: https://dheerajreddybhumanapilli.github.io
